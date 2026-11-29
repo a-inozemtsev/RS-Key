@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 RS-Key contributors
 
-//! This board's trusted display: the Waveshare RP2350-Touch-LCD-2.8 (ST7789 over
-//! PIO serial output, CST328 touch over I2C1), plus the board verbs the flow asks for.
+//! This board's trusted display: the Waveshare RP2350-Touch-LCD-2.8 (ST7789 over PIO
+//! serial output, CST328 touch over I2C1) or -2 (ST7789T3, CST816D over I2C0), plus
+//! the board verbs the flow asks for.
 //!
 //! The flow itself — which screen is shown when, the PIN pad, the Approve/Deny
 //! wait — is [`rsk_display`], where a host can run it against a window. What is
@@ -14,7 +15,10 @@ use core::cell::RefCell;
 
 use embassy_rp::gpio::{Input, Output};
 use embassy_rp::i2c::{Blocking as I2cBlocking, I2c};
-use embassy_rp::peripherals::I2C1;
+#[cfg(touch_chip = "cst816d")]
+use embassy_rp::peripherals::I2C0 as TouchI2c;
+#[cfg(touch_chip = "cst328")]
+use embassy_rp::peripherals::I2C1 as TouchI2c;
 use embassy_rp::pwm::{Config as PwmConfig, Pwm};
 use embassy_time::{Duration, Instant, block_for};
 use mipidsi::options::{ColorInversion, ColorOrder};
@@ -33,7 +37,20 @@ use crate::display_panel::{Panel, PioDisplayTx};
 pub use rsk_display::{DeviceInfo, DeviceKeys, UI_YIELD_FLOOR_MS, piv_ref_title};
 
 /// CST328 7-bit I2C address.
+#[cfg(touch_chip = "cst328")]
 const CST328_ADDR: u16 = 0x1A;
+/// CST816D 7-bit I2C address, and the registers the driver touches.
+#[cfg(touch_chip = "cst816d")]
+const CST816D_ADDR: u16 = 0x15;
+/// First register of the report: finger count, then X and Y (see `parse_cst816d`).
+#[cfg(touch_chip = "cst816d")]
+const CST816D_REG_FINGER_NUM: u8 = 0x02;
+/// Writing 1 stops the controller's auto-sleep, which would otherwise swallow a first tap.
+#[cfg(touch_chip = "cst816d")]
+const CST816D_REG_DIS_AUTO_SLEEP: u8 = 0xFE;
+/// Settle time after the panel's reset pulse, which also resets the CST816D.
+#[cfg(touch_chip = "cst816d")]
+const CST816D_RESET_SETTLE_MS: u64 = 100;
 
 /// This board's instance of the flow.
 pub type Ui = rsk_display::Ui<'static, Panel, Touch, DisplayHooks, FlashStorage, FidoRng>;
@@ -53,29 +70,32 @@ pub struct PanelHw {
     pub bl: Pwm<'static>,
 }
 
-/// The CST328 touch controller's I2C bus + reset pin.
+/// The touch controller's I2C bus, plus its reset pin where it has one of its own (the
+/// CST816D shares the panel's reset).
 pub struct TouchHw {
-    pub i2c: I2c<'static, I2C1, I2cBlocking>,
+    pub i2c: I2c<'static, TouchI2c, I2cBlocking>,
+    #[cfg(touch_chip = "cst328")]
     pub rst: Output<'static>,
 }
 
-/// PWM config for the GPIO16 backlight: 8-bit `top`, non-inverted (high = lit), with
-/// `duty` as the on-fraction. Shared by `main`'s initial (zero-duty) construction and
+/// PWM config for the backlight: 8-bit `top`, non-inverted (high = lit), with `duty` as
+/// the on-fraction on both channels (the pad is on A or B depending on the board). Shared by `main`'s initial (zero-duty) construction and
 /// every live brightness change so the polarity always matches.
 pub fn backlight_cfg(duty: u16) -> PwmConfig {
     // `PwmConfig` is `#[non_exhaustive]`, so build from Default and set fields.
     let mut cfg = PwmConfig::default();
     cfg.top = BL_TOP;
     cfg.compare_a = duty.min(BL_TOP);
+    cfg.compare_b = duty.min(BL_TOP);
     cfg
 }
 
-/// The CST328 touch controller on I2C1. Owns only the bus; the reset pin is pulsed
-/// once during [`build`].
+/// The touch controller. Owns only the bus; the reset is pulsed once during [`build`].
 pub struct Touch {
-    i2c: I2c<'static, I2C1, I2cBlocking>,
+    i2c: I2c<'static, TouchI2c, I2cBlocking>,
 }
 
+#[cfg(touch_chip = "cst328")]
 impl Touch {
     /// Leave normal reporting mode set after the reset pulse — write register
     /// 0xD109 (REG_MODE_NORMAL) as a 2-byte big-endian address with no payload.
@@ -84,6 +104,32 @@ impl Touch {
     }
 }
 
+#[cfg(touch_chip = "cst816d")]
+impl Touch {
+    fn disable_auto_sleep(&mut self) {
+        let _ = self
+            .i2c
+            .blocking_write(CST816D_ADDR, &[CST816D_REG_DIS_AUTO_SLEEP, 0x01]);
+    }
+}
+
+#[cfg(touch_chip = "cst816d")]
+impl TouchPad for Touch {
+    /// Read the first finger's coordinate, if any. Any I2C error reads as "no touch";
+    /// a sleeping controller NACKs until the touch that wakes it.
+    fn read(&mut self) -> Option<rsk_ui::Point> {
+        let mut buf = [0u8; 5];
+        match self
+            .i2c
+            .blocking_write_read(CST816D_ADDR, &[CST816D_REG_FINGER_NUM], &mut buf)
+        {
+            Ok(()) => rsk_ui::touch::parse_cst816d(&buf),
+            Err(_) => None,
+        }
+    }
+}
+
+#[cfg(touch_chip = "cst328")]
 impl TouchPad for Touch {
     /// Read the first finger's coordinate, if any, then clear the report so the
     /// controller serves the next one. Any I2C error reads as "no touch". The
@@ -111,6 +157,7 @@ pub struct DisplayHooks {
     bl: Pwm<'static>,
     // The CST328 reset (GPIO17), held so its pad isn't disconnected on drop (an
     // embassy `Output` sets funcsel = Null when dropped); never toggled after build.
+    #[cfg(touch_chip = "cst328")]
     #[allow(dead_code)]
     tp_rst: Output<'static>,
     /// The display-sleep wake button (the board's BAT_PWR / a `WAKE_PIN` GPIO) paired
@@ -237,10 +284,13 @@ pub fn build(
         rst,
         bl,
     } = panel;
+    #[cfg(touch_chip = "cst328")]
     let TouchHw {
         i2c,
         rst: mut tp_rst,
     } = touch;
+    #[cfg(touch_chip = "cst816d")]
+    let TouchHw { i2c } = touch;
 
     // ST7789 240x320 portrait. Inversion and color order from board config.
     let invert = if crate::BUILD_DISPLAY_INVERT_COLORS {
@@ -261,17 +311,30 @@ pub fn build(
     let panel = Panel::new(spi, cs, dc, rst, damage_key, invert, color_order);
 
     // CST328 reset pulse (high → low → high), then normal reporting mode.
-    tp_rst.set_high();
-    block_for(Duration::from_millis(10));
-    tp_rst.set_low();
-    block_for(Duration::from_millis(10));
-    tp_rst.set_high();
-    block_for(Duration::from_millis(50));
-    let mut touch = Touch { i2c };
-    touch.normal_mode();
+    #[cfg(touch_chip = "cst328")]
+    let touch = {
+        tp_rst.set_high();
+        block_for(Duration::from_millis(10));
+        tp_rst.set_low();
+        block_for(Duration::from_millis(10));
+        tp_rst.set_high();
+        block_for(Duration::from_millis(50));
+        let mut touch = Touch { i2c };
+        touch.normal_mode();
+        touch
+    };
+    // The panel's reset (in `Panel::new`) already reset the CST816D on the shared line.
+    #[cfg(touch_chip = "cst816d")]
+    let touch = {
+        block_for(Duration::from_millis(CST816D_RESET_SETTLE_MS));
+        let mut touch = Touch { i2c };
+        touch.disable_auto_sleep();
+        touch
+    };
 
     let hooks = DisplayHooks {
         bl,
+        #[cfg(touch_chip = "cst328")]
         tp_rst,
         wake_btn,
     };

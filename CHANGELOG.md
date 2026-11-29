@@ -53,6 +53,17 @@ tag: the USB `bcdDevice` build counter (bumped on every behavior change), and
 
 ### Added
 
+- **`display` build for the Waveshare RP2350-Touch-LCD-2 (240×320, CST816D touch).**
+  `BOARD=waveshare-touch-lcd-2 … --features display`. The 2" board's panel is the
+  same ST7789 family, but its touch controller is a CST816D on I2C0 (GPIO12/13)
+  whose reset is the panel's own (GPIO20), and its backlight is GPIO15 (PWM slice 7,
+  channel B). Board files gain `display.touch` (`cst328`, the default, or `cst816d`)
+  to pick the driver and bus at compile time, and `display.wake_pin` accepts
+  `"none"`. The backlight now drives both PWM compare registers, so a channel-B pad
+  lights in the touch build too; the Touch-LCD-2.8 image is otherwise unchanged.
+  Host tests cover the report parser; the driver and the shared reset are built but
+  not yet run on a board. **bcdDevice → 0x09DE.**
+
 - **`lcd-confirm`: a confirm screen for a panel with no touch controller
   (Waveshare RP2350-LCD-1.47-A, 172×320).** The BOOTSEL (or `PRESENCE_PIN`) button
   stays the presence source, so the wait, cancel and timeout are the stock button

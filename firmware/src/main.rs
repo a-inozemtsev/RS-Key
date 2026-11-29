@@ -236,7 +236,7 @@ const BUILD_WAKE_ACTIVE_HIGH: bool = env_u16(env!("PK_WAKE_ACTIVE_HIGH")) != 0;
 // already drives — catch a bad `WAKE_PIN` at compile time rather than double-claim a pad.
 #[cfg(feature = "display")]
 const _: () = assert!(
-    !BUILD_WAKE_ENABLED || BUILD_WAKE_PIN < 10 || BUILD_WAKE_PIN > 18,
+    !BUILD_WAKE_ENABLED || !matches!(BUILD_WAKE_PIN, 10..=18),
     "WAKE_PIN collides with an LCD/touch GPIO (10..=18) owned by the display build"
 );
 // Display GPIOs — defaults for the Waveshare RP2350-Touch-LCD-2.8.
@@ -294,6 +294,7 @@ const BUILD_DISPLAY_BL_PWM_SLICE: u8 = env_u16(env!("PK_DISPLAY_BL_PWM_SLICE")) 
 #[cfg(panel)]
 const BUILD_DISPLAY_BL_PWM_CHANNEL: u8 = env_u16(env!("PK_DISPLAY_BL_PWM_CHANNEL")) as u8;
 #[cfg(feature = "display")]
+#[cfg(touch_chip = "cst328")]
 const BUILD_DISPLAY_TP_RST: u8 = env_u16(env!("PK_DISPLAY_TP_RST")) as u8;
 #[cfg(feature = "display")]
 const BUILD_DISPLAY_I2C_FREQ_HZ: u32 = env_u32(env!("PK_DISPLAY_I2C_FREQ_HZ"));
@@ -335,10 +336,13 @@ const _: () = {
 };
 
 // Display control GPIOs are board-configurable and claimed via AnyPin::steal
-// (CS/DC/RST/TP_RST) or Pwm::new_output_* (BL); PIO owns CLK/MOSI (10/11 by default) and I2C1 owns 6/7.
+// (CS/DC/RST/TP_RST) or Pwm::new_output_* (BL); PIO owns CLK/MOSI (10/11 by default) and the
+// touch I2C owns 6/7 (CST328, I2C1) or 12/13 (CST816D, I2C0). The CST816D has no pad of its own: its
+// reset is the panel's.
 // Reject a pad owned by two drivers at compile time (no runtime guard).
 #[cfg(feature = "display")]
 const _: () = {
+    #[cfg(touch_chip = "cst328")]
     const DISPLAY_CTLS: &[u8] = &[
         BUILD_DISPLAY_CS,
         BUILD_DISPLAY_DC,
@@ -346,8 +350,18 @@ const _: () = {
         BUILD_DISPLAY_TP_RST,
         BUILD_DISPLAY_BL_PIN,
     ];
-    // Pins the panel's PIO serial link (CLK/MOSI) and the hard-wired I2C1 (6/7) own.
+    #[cfg(touch_chip = "cst816d")]
+    const DISPLAY_CTLS: &[u8] = &[
+        BUILD_DISPLAY_CS,
+        BUILD_DISPLAY_DC,
+        BUILD_DISPLAY_RST,
+        BUILD_DISPLAY_BL_PIN,
+    ];
+    // Pins the panel's PIO serial link (CLK/MOSI) and the hard-wired touch I2C own.
+    #[cfg(touch_chip = "cst328")]
     const HW_PINS: &[u8] = &[BUILD_DISPLAY_CLK, BUILD_DISPLAY_MOSI, 6, 7];
+    #[cfg(touch_chip = "cst816d")]
+    const HW_PINS: &[u8] = &[BUILD_DISPLAY_CLK, BUILD_DISPLAY_MOSI, 12, 13];
 
     const fn contains(hay: &[u8], needle: u8) -> bool {
         let mut i = 0;
@@ -374,7 +388,7 @@ const _: () = {
     while i < DISPLAY_CTLS.len() {
         assert!(
             !contains(HW_PINS, DISPLAY_CTLS[i]),
-            "panel control GPIO overlaps the PIO CLK/MOSI pins or the hard-wired I2C1 pins 6/7"
+            "panel control GPIO overlaps the PIO CLK/MOSI pins or the hard-wired touch I2C pins"
         );
         i += 1;
     }
@@ -416,7 +430,7 @@ const _: () = {
 // Backlight PWM: the only valid (pin, slice, channel) combos on the RP2350.
 // Build.rs bakes the values; catch an unsupported combo at compile time so the
 // runtime `_ => unreachable!(...)` arm below is reachable only on a typo'd build.
-#[cfg(feature = "display")]
+#[cfg(panel)]
 const _: () = assert!(
     matches!(
         (
@@ -424,7 +438,7 @@ const _: () = assert!(
             BUILD_DISPLAY_BL_PWM_SLICE,
             BUILD_DISPLAY_BL_PWM_CHANNEL
         ),
-        (16, 0, 0) | (17, 0, 1) | (18, 1, 0) | (19, 1, 1) | (20, 2, 0) | (21, 2, 1)
+        (16, 0, 0) | (17, 0, 1) | (18, 1, 0) | (19, 1, 1) | (20, 2, 0) | (21, 2, 1) | (15, 7, 1)
     ),
     "unsupported backlight PWM config (BL_PIN, SLICE, CHANNEL) — \
      see the Pwm::new_output_* match in main.rs for the supported set"
@@ -800,7 +814,7 @@ async fn main(spawner: Spawner) {
     // 0x09DB: PIV serves a synthesized Card Capability Container (`5FC107`,
     // mandatory per SP 800-73-4 pt1 §3.1.1) where it previously answered 6A82 —
     // the object a Windows key-container open reads.
-    let device_release: u16 = 0x09DD;
+    let device_release: u16 = 0x09DE;
     config.device_release = device_release;
 
     let mut builder = Builder::new(
@@ -1195,6 +1209,7 @@ async fn main(spawner: Spawner) {
                 (19, 1, 1) => Pwm::new_output_b(p.PWM_SLICE1, pin19.take().unwrap(), cfg),
                 (20, 2, 0) => Pwm::new_output_a(p.PWM_SLICE2, p.PIN_20, cfg),
                 (21, 2, 1) => Pwm::new_output_b(p.PWM_SLICE2, p.PIN_21, cfg),
+                (15, 7, 1) => Pwm::new_output_b(p.PWM_SLICE7, p.PIN_15, cfg),
                 _ => {
                     // Guarded by the const assert below — unreachable at runtime,
                     // kept so the match stays exhaustive over (pin, slice, channel).
@@ -1213,12 +1228,16 @@ async fn main(spawner: Spawner) {
     // executor.
     #[cfg(feature = "display")]
     let display_ui = {
+        #[cfg(touch_chip = "cst328")]
         use embassy_rp::gpio::{Level, Output};
         use embassy_rp::i2c::{Config as I2cConfig, I2c};
 
         let mut i2c_cfg = I2cConfig::default();
         i2c_cfg.frequency = BUILD_DISPLAY_I2C_FREQ_HZ;
+        #[cfg(touch_chip = "cst328")]
         let i2c = I2c::new_blocking(p.I2C1, p.PIN_7, p.PIN_6, i2c_cfg);
+        #[cfg(touch_chip = "cst816d")]
+        let i2c = I2c::new_blocking(p.I2C0, p.PIN_13, p.PIN_12, i2c_cfg);
 
         // Display-sleep wake button (default the BAT_PWR / KEY_BAT button on GPIO25).
         // Active-low with an internal pull-up by default (`WAKE_ACTIVE_HIGH` flips it);
@@ -1242,6 +1261,7 @@ async fn main(spawner: Spawner) {
         } else {
             None
         };
+        #[cfg(touch_chip = "cst328")]
         let tp_rst = Output::new(
             unsafe { embassy_rp::gpio::AnyPin::steal(BUILD_DISPLAY_TP_RST) },
             Level::High,
@@ -1254,7 +1274,10 @@ async fn main(spawner: Spawner) {
             rst: panel_rst,
             bl: panel_bl,
         };
+        #[cfg(touch_chip = "cst328")]
         let touch = display::TouchHw { i2c, rst: tp_rst };
+        #[cfg(touch_chip = "cst816d")]
+        let touch = display::TouchHw { i2c };
         let info = display::DeviceInfo {
             version: device_release,
             chipid: u64::from_le_bytes(serial_id),

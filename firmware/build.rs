@@ -76,7 +76,8 @@ struct BoardConfig {
     display_bl_pwm_slice: Option<u8>,
     display_bl_pwm_channel: Option<u8>,
     display_tp_rst: Option<u8>,
-    display_wake_pin: Option<u8>,
+    display_wake_pin: Option<String>,
+    display_touch: Option<String>,
     display_wake_active_high: Option<bool>,
     display_i2c_freq_hz: Option<u32>,
     display_invert_colors: Option<bool>,
@@ -124,6 +125,7 @@ fn parse_toml(raw: &str) -> BoardConfig {
         display_bl_pwm_channel: None,
         display_tp_rst: None,
         display_wake_pin: None,
+        display_touch: None,
         display_wake_active_high: None,
         display_i2c_freq_hz: None,
         display_invert_colors: None,
@@ -234,7 +236,14 @@ fn parse_toml(raw: &str) -> BoardConfig {
                 });
             }
             ("display", "tp_rst") => c.display_tp_rst = Some(u8(v)),
-            ("display", "wake_pin") => c.display_wake_pin = Some(u8(v)),
+            ("display", "wake_pin") => {
+                let w = u(v);
+                if w != "none" {
+                    u8(w);
+                }
+                c.display_wake_pin = Some(w.to_string());
+            }
+            ("display", "touch") => c.display_touch = Some(u(v).to_string()),
             ("display", "wake_active_high") => c.display_wake_active_high = Some(b(v)),
             ("display", "i2c_freq_hz") => c.display_i2c_freq_hz = Some(u32(v)),
             ("display", "invert_colors") => c.display_invert_colors = Some(b(v)),
@@ -318,8 +327,8 @@ fn main() {
         if let Some(v) = b.kvmain_kb {
             set("KVMAIN", &format!("{}K", v));
         }
-        if let Some(v) = b.display_wake_pin {
-            set("WAKE_PIN", &v.to_string());
+        if let Some(v) = &b.display_wake_pin {
+            set("WAKE_PIN", v);
         }
         if let Some(v) = b.display_wake_active_high {
             set("WAKE_ACTIVE_HIGH", if v { "1" } else { "0" });
@@ -457,6 +466,13 @@ fn main() {
         println!("cargo:rustc-cfg=panel");
     }
     println!("cargo:rustc-check-cfg=cfg(panel)");
+    // The touch controller of the `display` build: `cst328` (the Touch-LCD-2.8, I2C1 on
+    // GPIO6/7, its own reset pin) or `cst816d` (the Touch-LCD-2, I2C0 on GPIO12/13, reset
+    // shared with the panel's). Selects driver and bus at compile time; no runtime probe.
+    let touch_chip = resolve_touch_chip(board.as_ref());
+    println!("cargo:rustc-cfg=touch_chip=\"{touch_chip}\"");
+    println!("cargo:rustc-check-cfg=cfg(touch_chip, values(\"cst328\", \"cst816d\"))");
+    println!("cargo:rerun-if-env-changed=PK_DISPLAY_TOUCH");
     // `cfg(lcd_only)`: the button-only panel build. `display` already contains everything
     // it does, so enabling both (`--all-features`) builds the touch UI.
     if env::var("CARGO_FEATURE_LCD_CONFIRM").is_ok() && env::var("CARGO_FEATURE_DISPLAY").is_err() {
@@ -848,6 +864,20 @@ fn resolve_presence_active_high() -> bool {
         "1" | "true" | "yes" | "on" => true,
         other => panic!("PRESENCE_ACTIVE_HIGH={other:?} must be a boolean (0/1, true/false)"),
     }
+}
+
+/// Resolve the touch controller: `PK_DISPLAY_TOUCH`, else the board file's
+/// `display.touch`, else `cst328`. Anything else is refused rather than defaulted.
+fn resolve_touch_chip(board: Option<&BoardConfig>) -> String {
+    let chip = env::var("PK_DISPLAY_TOUCH")
+        .ok()
+        .or_else(|| board.and_then(|b| b.display_touch.clone()))
+        .unwrap_or_else(|| "cst328".to_string());
+    assert!(
+        matches!(chip.as_str(), "cst328" | "cst816d"),
+        "display touch controller {chip:?} must be `cst328` or `cst816d`"
+    );
+    chip
 }
 
 /// Resolve `WAKE_PIN` — the GPIO of the button that wakes the panel from display

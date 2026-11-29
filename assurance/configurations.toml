@@ -1000,3 +1000,16 @@ geometry half is `firmware-16mb`'s question. The new half is that the preset \
 does nothing without `--features lcd-confirm`, and `check.sh` builds the image \
 on it once, so what is left to decide is which properties that single row can \
 carry from `covered` rather than leaving them at `gap`."""
+
+[[question]]
+column = "waveshare-touch-lcd-2"
+owner = "contributor"
+settled_by = "evidence"
+text = """
+The 2" trusted-display board preset: 16 MB geometry, no addressable LED, and a \
+CST816D touch controller on I2C0 (GPIO12/13) whose reset is the panel's. The \
+geometry half is `firmware-16mb`'s question. The new half is the touch driver: \
+`parse_cst816d` is host-tested, but the I2C transfer and the shared reset have \
+only been built, never run on a board, so what is left to decide is which \
+display properties this preset may inherit from `waveshare-touch-lcd` rather \
+than leaving them at `gap`."""

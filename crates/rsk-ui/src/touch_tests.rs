@@ -27,3 +27,25 @@ fn full_scale_is_twelve_bits_each() {
     let r = [FINGER_DOWN, 0xFF, 0xFF, 0xFF];
     assert_eq!(parse_cst328(&r), Some(Point::new(0xFFF, 0xFFF)));
 }
+
+#[test]
+fn cst816d_reconstructs_finger_coordinate() {
+    // x=100 (0x064), y=200 (0x0C8); the high bytes carry event flags in their top bits.
+    let r = [1, 0x80, 0x64, 0x40, 0xC8];
+    assert_eq!(parse_cst816d(&r), Some(Point::new(100, 200)));
+}
+
+#[test]
+fn cst816d_no_finger_or_short_report_is_none() {
+    assert_eq!(parse_cst816d(&[0, 0x00, 0x64, 0x00, 0xC8]), None);
+    assert_eq!(parse_cst816d(&[1, 0x00, 0x64, 0x00]), None);
+    assert_eq!(parse_cst816d(&[]), None);
+}
+
+#[test]
+fn cst816d_full_scale_is_twelve_bits_each() {
+    assert_eq!(
+        parse_cst816d(&[1, 0xFF, 0xFF, 0xFF, 0xFF]),
+        Some(Point::new(0xFFF, 0xFFF))
+    );
+}
