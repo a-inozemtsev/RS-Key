@@ -51,6 +51,44 @@ tag: the USB `bcdDevice` build counter (bumped on every behavior change), and
 - `bcdDevice` moves to **0x09DB**: the applet is shared, so every board's image
   gains the object.
 
+### Added
+
+- **`display` build for the Waveshare RP2350-Touch-LCD-2 (240×320, CST816D touch).**
+  `BOARD=waveshare-touch-lcd-2 … --features display`. The 2" board's panel is the
+  same ST7789 family, but its touch controller is a CST816D on I2C0 (GPIO12/13)
+  whose reset is the panel's own (GPIO20), and its backlight is GPIO15 (PWM slice 7,
+  channel B). Board files gain `display.touch` (`cst328`, the default, or `cst816d`)
+  to pick the driver and bus at compile time, and `display.wake_pin` accepts
+  `"none"`. The backlight now drives both PWM compare registers, so a channel-B pad
+  lights in the touch build too; the Touch-LCD-2.8 image is otherwise unchanged.
+  Host tests cover the report parser; the driver and the shared reset are built but
+  not yet run on a board. **bcdDevice → 0x09DE.**
+
+- **`lcd-confirm`: a confirm screen for a panel with no touch controller
+  (Waveshare RP2350-LCD-1.47-A, 172×320).** The BOOTSEL (or `PRESENCE_PIN`) button
+  stays the presence source, so the wait, cancel and timeout are the stock button
+  path; the panel adds what a button cannot say, the real relying party and account,
+  painted before the wait, and an idle card after it. There is no Deny — the button
+  has none, so declining is letting the wait time out, and the prompt says so — and
+  no PIN pad or settings, which need a finger. The build refuses anything but
+  `LED_KIND=none` and a 172-column panel at compile time. Board files gain
+  `display.width` and `display.x_offset` (the 172-wide glass sits 34 columns into
+  the controller's 240-column RAM) and `display.clk` / `display.mosi` for the PIO
+  pair, which were GPIO10/11 in code; the touch `display` build keeps its defaults
+  and now refuses a panel narrower than its UI at compile time. Built with
+  `BOARD=waveshare-lcd-147 … --features lcd-confirm`; with `display` also enabled
+  the touch build wins, so `--all-features` still builds. The panel's transport runs
+  on PIO1 and DMA_CH1, so the board's WS2812 keeps PIO0 and works as on any other key
+  (the touch wait shows on it); it is pinned to GPIO22 with no phy driver or pin
+  override, because those can name a pad the panel owns, and a GPIO or Pimoroni LED is
+  refused at compile time; its wire order is `rgb`, the `grb` first tried came out
+  with red and green swapped on the board. The panel's setup moved into one shared
+  block, so the touch image is a refactor, no behaviour change.
+  Host tests cover the screens (wrapping, the cut-domain and cut-account marks, no
+  write outside 172×320); shown on a board with webauthn.io — domain and user
+  named, idle card after the timeout — and the BOOT approve is not yet.
+  **bcdDevice → 0x09DD.**
+
 ## [0.4.11] - 2026-09-08
 
 The catch-up release, and the one where the instruments were audited harder than

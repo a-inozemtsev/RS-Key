@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 RS-Key contributors
+#
+# Waveshare RP2350-Touch-LCD-2 — the trusted-display build on the 2" panel.
+# ST7789T3 240×320 over a PIO serial link, CST816D touch over I2C0 (GPIO12/13).
+# The touch reset is the panel's reset (GPIO20); backlight PWM on GPIO15.
+# No addressable LED (LED_KIND=none); the panel is the indicator.
+#   BOARD=waveshare-touch-lcd-2 cargo build --release -p firmware --features display
+
+[usb]
+vidpid = "RSKey"
+
+[led]
+kind = "none"
+
+[presence]
+source = "bootsel"
+
+[flash]
+size_mb = 16
+kvmain_kb = 1408
+
+[display]
+touch = "cst816d"
+spi_freq_hz = 80_000_000
+clk = 18
+mosi = 19
+cs = 17
+dc = 16
+rst = 20
+# Backlight PWM: GPIO15, PWM slice 7 channel B.
+bl_pin = 15
+bl_pwm_slice = 7
+bl_pwm_channel = "B"
+# The Waveshare demo sets inversion on and MADCTL 0x08 (BGR).
+invert_colors = true
+color_order = "bgr"
+# No wake button is wired on this board: only a touch wakes the panel.
+wake_pin = "none"

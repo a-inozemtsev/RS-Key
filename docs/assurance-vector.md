@@ -151,11 +151,14 @@ The same 40 P0-family rows, counted the other way round: per column rather than 
 | `fido-conformance` | feature | no | 3 | 37 |
 | `ea-conformance-rpid` | feature | no | 3 | 37 |
 | `largeblob-ext` | feature | no | 3 | 37 |
+| `lcd-confirm` | feature | no | 0 | 40 |
 | `abrobot-16m` | board | no | 9 | 31 |
 | `abrobot-4m` | board | no | 36 | 4 |
 | `seeed-xiao` | board | no | 9 | 31 |
 | `tenstar-usb` | board | no | 9 | 31 |
+| `waveshare-lcd-147` | board | no | 0 | 40 |
 | `waveshare-one` | board | no | 40 | 0 |
+| `waveshare-touch-lcd-2` | board | no | 0 | 40 |
 | `waveshare-touch-lcd` | board | no | 9 | 31 |
 
 Read the feature rows first: every one of them carries the same handful of placed cells and the rest unplaced, which is the shape roadmap §12 calls feature blindness. A default-build proof is not a proof about the image a feature builds, and the column is where that stops being invisible.

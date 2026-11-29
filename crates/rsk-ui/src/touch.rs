@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 RS-Key contributors
 
-//! Parsing a CST328 capacitive-touch report into a panel coordinate. Pure and
+//! Parsing a CST328 / CST816D capacitive-touch report into a panel coordinate. Pure and
 //! host-tested: the firmware's `display.rs` does the I2C transfer (read the report
 //! block at register 0xD000) and hands the raw bytes here, so the bit-twiddling
 //! that turns a report into the point [`crate::hit_confirm`] will judge sits under
@@ -28,6 +28,21 @@ pub fn parse_cst328(report: &[u8]) -> Option<Point> {
     }
     let x = ((report[1] as u16) << 4) | ((report[3] as u16) >> 4);
     let y = ((report[2] as u16) << 4) | ((report[3] as u16) & 0x0F);
+    Some(Point::new(x, y))
+}
+
+/// Parse a CST816D report block read starting at register 0x02, returning the first
+/// finger's coordinate or `None` (no finger down, or a short block).
+///
+/// Layout from 0x02: `[0]` finger count, `[1]` X high nibble, `[2]` X low 8 bits,
+/// `[3]` Y high nibble, `[4]` Y low 8 bits; both axes are 12-bit. The chip reports the
+/// panel's own portrait axes, so, as for the CST328, no rotation step follows.
+pub fn parse_cst816d(report: &[u8]) -> Option<Point> {
+    if report.len() < 5 || report[0] & 0x0F == 0 {
+        return None;
+    }
+    let x = (((report[1] & 0x0F) as u16) << 8) | report[2] as u16;
+    let y = (((report[3] & 0x0F) as u16) << 8) | report[4] as u16;
     Some(Point::new(x, y))
 }
 

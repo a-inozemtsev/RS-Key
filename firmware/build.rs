@@ -65,6 +65,10 @@ struct BoardConfig {
     kvmain_kb: Option<u32>,
     // display
     display_spi_freq_hz: Option<u32>,
+    display_clk: Option<u8>,
+    display_mosi: Option<u8>,
+    display_width: Option<u16>,
+    display_x_offset: Option<u16>,
     display_cs: Option<u8>,
     display_dc: Option<u8>,
     display_rst: Option<u8>,
@@ -72,7 +76,8 @@ struct BoardConfig {
     display_bl_pwm_slice: Option<u8>,
     display_bl_pwm_channel: Option<u8>,
     display_tp_rst: Option<u8>,
-    display_wake_pin: Option<u8>,
+    display_wake_pin: Option<String>,
+    display_touch: Option<String>,
     display_wake_active_high: Option<bool>,
     display_i2c_freq_hz: Option<u32>,
     display_invert_colors: Option<bool>,
@@ -108,6 +113,10 @@ fn parse_toml(raw: &str) -> BoardConfig {
         flash_size_mb: None,
         kvmain_kb: None,
         display_spi_freq_hz: None,
+        display_clk: None,
+        display_mosi: None,
+        display_width: None,
+        display_x_offset: None,
         display_cs: None,
         display_dc: None,
         display_rst: None,
@@ -116,6 +125,7 @@ fn parse_toml(raw: &str) -> BoardConfig {
         display_bl_pwm_channel: None,
         display_tp_rst: None,
         display_wake_pin: None,
+        display_touch: None,
         display_wake_active_high: None,
         display_i2c_freq_hz: None,
         display_invert_colors: None,
@@ -147,6 +157,13 @@ fn parse_toml(raw: &str) -> BoardConfig {
         u32(s)
             .try_into()
             .unwrap_or_else(|_| panic!("value out of range for a byte-sized board key: {s}"))
+    }
+    fn u16(s: &str) -> u16 {
+        // Same reject-don't-truncate rule as `u8`: a typo must not wrap into a
+        // plausible panel size or window offset.
+        u32(s)
+            .try_into()
+            .unwrap_or_else(|_| panic!("value out of range for a 16-bit board key: {s}"))
     }
     fn u32(s: &str) -> u32 {
         let clean: String = u(s).chars().filter(|c| *c != '_').collect();
@@ -201,6 +218,10 @@ fn parse_toml(raw: &str) -> BoardConfig {
             ("flash", "size_mb") => c.flash_size_mb = Some(u32(v)),
             ("flash", "kvmain_kb") => c.kvmain_kb = Some(u32(v)),
             ("display", "spi_freq_hz") => c.display_spi_freq_hz = Some(u32(v)),
+            ("display", "clk") => c.display_clk = Some(u8(v)),
+            ("display", "mosi") => c.display_mosi = Some(u8(v)),
+            ("display", "width") => c.display_width = Some(u16(v)),
+            ("display", "x_offset") => c.display_x_offset = Some(u16(v)),
             ("display", "cs") => c.display_cs = Some(u8(v)),
             ("display", "dc") => c.display_dc = Some(u8(v)),
             ("display", "rst") => c.display_rst = Some(u8(v)),
@@ -215,7 +236,14 @@ fn parse_toml(raw: &str) -> BoardConfig {
                 });
             }
             ("display", "tp_rst") => c.display_tp_rst = Some(u8(v)),
-            ("display", "wake_pin") => c.display_wake_pin = Some(u8(v)),
+            ("display", "wake_pin") => {
+                let w = u(v);
+                if w != "none" {
+                    u8(w);
+                }
+                c.display_wake_pin = Some(w.to_string());
+            }
+            ("display", "touch") => c.display_touch = Some(u(v).to_string()),
             ("display", "wake_active_high") => c.display_wake_active_high = Some(b(v)),
             ("display", "i2c_freq_hz") => c.display_i2c_freq_hz = Some(u32(v)),
             ("display", "invert_colors") => c.display_invert_colors = Some(b(v)),
@@ -299,8 +327,8 @@ fn main() {
         if let Some(v) = b.kvmain_kb {
             set("KVMAIN", &format!("{}K", v));
         }
-        if let Some(v) = b.display_wake_pin {
-            set("WAKE_PIN", &v.to_string());
+        if let Some(v) = &b.display_wake_pin {
+            set("WAKE_PIN", v);
         }
         if let Some(v) = b.display_wake_active_high {
             set("WAKE_ACTIVE_HIGH", if v { "1" } else { "0" });
@@ -431,6 +459,27 @@ fn main() {
     );
     println!("cargo:rerun-if-env-changed=LED_KIND");
 
+    // `cfg(panel)`: this image drives an LCD at all — the touch `display` build or the
+    // button-only `lcd-confirm` one. The panel's pins, clock and colour consts are
+    // shared by both, the touch stack is `display` alone.
+    if env::var("CARGO_FEATURE_DISPLAY").is_ok() || env::var("CARGO_FEATURE_LCD_CONFIRM").is_ok() {
+        println!("cargo:rustc-cfg=panel");
+    }
+    println!("cargo:rustc-check-cfg=cfg(panel)");
+    // The touch controller of the `display` build: `cst328` (the Touch-LCD-2.8, I2C1 on
+    // GPIO6/7, its own reset pin) or `cst816d` (the Touch-LCD-2, I2C0 on GPIO12/13, reset
+    // shared with the panel's). Selects driver and bus at compile time; no runtime probe.
+    let touch_chip = resolve_touch_chip(board.as_ref());
+    println!("cargo:rustc-cfg=touch_chip=\"{touch_chip}\"");
+    println!("cargo:rustc-check-cfg=cfg(touch_chip, values(\"cst328\", \"cst816d\"))");
+    println!("cargo:rerun-if-env-changed=PK_DISPLAY_TOUCH");
+    // `cfg(lcd_only)`: the button-only panel build. `display` already contains everything
+    // it does, so enabling both (`--all-features`) builds the touch UI.
+    if env::var("CARGO_FEATURE_LCD_CONFIRM").is_ok() && env::var("CARGO_FEATURE_DISPLAY").is_err() {
+        println!("cargo:rustc-cfg=lcd_only");
+    }
+    println!("cargo:rustc-check-cfg=cfg(lcd_only)");
+
     // WS2812 wire byte order (the `ws2812` backend only): `rgb` (default — the
     // Waveshare RP2350-One is unusually RGB) or `grb` (the WS2812B standard, e.g.
     // the TenStar RP2350-USB). The wrong order swaps red↔green (blue is fine).
@@ -493,6 +542,30 @@ fn main() {
             .and_then(|b| b.display_spi_freq_hz)
             .unwrap_or(80_000_000)
     );
+    // The PIO serial link's clock and data pins. Defaults are the Touch-LCD-2.8 wiring;
+    // `main.rs` accepts only the (clk, mosi) pairs it has a typed pin arm for.
+    disp_pin!(
+        "PK_DISPLAY_CLK",
+        disp_cfg.and_then(|b| b.display_clk).unwrap_or(10)
+    );
+    disp_pin!(
+        "PK_DISPLAY_MOSI",
+        disp_cfg.and_then(|b| b.display_mosi).unwrap_or(11)
+    );
+    // The panel's visible width, and the column its window starts at. A 172-wide glass
+    // sits inside the controller's 240-column RAM, so the window has to be shifted by
+    // the unused columns (34 on the Waveshare RP2350-LCD-1.47-A). Defaults are the
+    // full-width Touch-LCD-2.8 panel.
+    {
+        let width = disp_cfg.and_then(|b| b.display_width).unwrap_or(240);
+        let x_offset = disp_cfg.and_then(|b| b.display_x_offset).unwrap_or(0);
+        assert!(
+            (1..=240).contains(&width) && u32::from(width) + u32::from(x_offset) <= 240,
+            "display.width + display.x_offset must fit the controller's 240 columns: {width} + {x_offset}"
+        );
+        disp!("PK_DISPLAY_WIDTH", width);
+        disp!("PK_DISPLAY_X_OFFSET", x_offset);
+    }
     disp_pin!(
         "PK_DISPLAY_CS",
         disp_cfg.and_then(|b| b.display_cs).unwrap_or(13)
@@ -559,6 +632,10 @@ fn main() {
     // lets `env!("PK_DISPLAY_*")` go stale and bake the wrong pins into the
     // firmware image — re-rustc on any of them.
     println!("cargo:rerun-if-env-changed=PK_DISPLAY_SPI_FREQ_HZ");
+    println!("cargo:rerun-if-env-changed=PK_DISPLAY_CLK");
+    println!("cargo:rerun-if-env-changed=PK_DISPLAY_MOSI");
+    println!("cargo:rerun-if-env-changed=PK_DISPLAY_WIDTH");
+    println!("cargo:rerun-if-env-changed=PK_DISPLAY_X_OFFSET");
     println!("cargo:rerun-if-env-changed=PK_DISPLAY_CS");
     println!("cargo:rerun-if-env-changed=PK_DISPLAY_DC");
     println!("cargo:rerun-if-env-changed=PK_DISPLAY_RST");
@@ -787,6 +864,20 @@ fn resolve_presence_active_high() -> bool {
         "1" | "true" | "yes" | "on" => true,
         other => panic!("PRESENCE_ACTIVE_HIGH={other:?} must be a boolean (0/1, true/false)"),
     }
+}
+
+/// Resolve the touch controller: `PK_DISPLAY_TOUCH`, else the board file's
+/// `display.touch`, else `cst328`. Anything else is refused rather than defaulted.
+fn resolve_touch_chip(board: Option<&BoardConfig>) -> String {
+    let chip = env::var("PK_DISPLAY_TOUCH")
+        .ok()
+        .or_else(|| board.and_then(|b| b.display_touch.clone()))
+        .unwrap_or_else(|| "cst328".to_string());
+    assert!(
+        matches!(chip.as_str(), "cst328" | "cst816d"),
+        "display touch controller {chip:?} must be `cst328` or `cst816d`"
+    );
+    chip
 }
 
 /// Resolve `WAKE_PIN` — the GPIO of the button that wakes the panel from display
